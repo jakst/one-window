@@ -56,7 +56,9 @@ final class EventInterceptor {
                 (1 << CGEventType.keyDown.rawValue) |
                 (1 << CGEventType.flagsChanged.rawValue) |
                 (1 << CGEventType.leftMouseDown.rawValue) |
-                (1 << CGEventType.leftMouseUp.rawValue)
+                (1 << CGEventType.leftMouseUp.rawValue) |
+                (1 << CGEventType.rightMouseDown.rawValue) |
+                (1 << CGEventType.otherMouseDown.rawValue)
 
             let refcon = Unmanaged.passUnretained(self).toOpaque()
             guard let tap = CGEvent.tapCreate(
@@ -163,6 +165,8 @@ final class EventInterceptor {
                 swallowNextLeftMouseUp = false
                 return nil
             }
+        case .rightMouseDown, .otherMouseDown:
+            FocusGuard.shared.recordMouseClick()
         default:
             break
         }
@@ -170,13 +174,59 @@ final class EventInterceptor {
         return Unmanaged.passUnretained(event)
     }
 
-    // MARK: - Keyboard (Cmd+Tab) — ZERO blocking IPC, <10µs callback!
+    // MARK: - Keyboard (Cmd+Tab + FocusGuard user intent) — ZERO blocking IPC, <10µs callback!
+
+    private static let functionKeyCodes: Set<Int64> = [
+        122, 120, 99, 118, 96, 97, 98, 100, 101, 109,
+        103, 111, 105, 107, 113, 106, 64, 79, 80
+    ]
+
+    private func observeKeyboardIntent(keyCode: Int64, flags: CGEventFlags) {
+        let hasCmd = flags.contains(.maskCommand)
+        let hasOpt = flags.contains(.maskAlternate)
+        let hasCtrl = flags.contains(.maskControl)
+        let modCount = (hasCmd ? 1 : 0) + (hasOpt ? 1 : 0) + (hasCtrl ? 1 : 0)
+
+        // Paragraph / section key (§, left of 1 on ISO/Nordic keyboards, keyCode 10) or modified grave/tilde (keyCode 50)
+        if keyCode == 10 || (keyCode == 50 && (hasOpt || hasCtrl)) {
+            FocusGuard.shared.recordExplicitHotkey()
+            return
+        }
+
+        // Spotlight / Raycast / Alfred launcher summon (Cmd+Space, Opt+Space, Ctrl+Space)
+        if keyCode == 49 && (hasCmd || hasOpt || hasCtrl) {
+            FocusGuard.shared.recordLauncherShortcut()
+            FocusGuard.shared.recordExplicitHotkey()
+            return
+        }
+
+        // Return / Keypad Enter / Cmd+O (launching from Spotlight, Raycast, Alfred, Finder, Terminal)
+        if keyCode == 36 || keyCode == 76 || (keyCode == 31 && hasCmd) {
+            let frontBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            FocusGuard.shared.recordLaunchKey(frontmostBundleID: frontBundleID)
+            return
+        }
+
+        // Native Cmd+Tab when OneWindow's switcher is disabled
+        if keyCode == 48 && hasCmd && !hasCtrl && !hasOpt {
+            FocusGuard.shared.recordNativeCmdTab()
+            return
+        }
+
+        // Global app-switching hotkeys (Option/Control combos, multi-modifier combos like Hyper, or F1–F19)
+        if hasOpt || hasCtrl || modCount >= 2 || Self.functionKeyCodes.contains(keyCode) {
+            FocusGuard.shared.recordExplicitHotkey()
+        }
+    }
 
     private func handleKeyDown(_ event: CGEvent) -> Bool {
-        guard Settings.shared.interceptCmdTab else { return false }
-
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
         let flags = event.flags
+
+        observeKeyboardIntent(keyCode: keyCode, flags: flags)
+
+        guard Settings.shared.interceptCmdTab else { return false }
+
         let hasCmd = flags.contains(.maskCommand)
         let hasShift = flags.contains(.maskShift)
         let hasExtraMods = flags.contains(.maskControl) || flags.contains(.maskAlternate)
@@ -257,15 +307,67 @@ final class EventInterceptor {
         }
     }
 
-    // MARK: - Mouse (Dock clicks)
+    // MARK: - Mouse (Dock clicks + FocusGuard direct window click intent)
 
     private func handleLeftMouseDown(_ event: CGEvent) -> Bool {
-        guard Settings.shared.interceptDockClicks else { return false }
-
         stateLock.lock()
         let switcherActive = isSwitcherSessionActive
         stateLock.unlock()
         guard !switcherActive else { return false }
+
+        let loc = event.location
+        let nearDock = isNearPotentialDockEdge(loc)
+
+        // Always record user click intent for FocusGuard (even if Dock click interception is disabled)
+        if !nearDock {
+            if let clickedPID = AXHelpers.topmostWindowOwnerPID(at: loc) {
+                FocusGuard.shared.recordDirectWindowClick(pid: clickedPID)
+            } else {
+                FocusGuard.shared.recordMouseClick()
+            }
+            return false
+        }
+
+        FocusGuard.shared.recordMouseClick()
+
+        var elementRef: AXUIElement?
+        let err = AXUIElementCopyElementAtPosition(systemWideAX, Float(loc.x), Float(loc.y), &elementRef)
+        guard err == .success, let element = elementRef else {
+            if let clickedPID = AXHelpers.topmostWindowOwnerPID(at: loc) {
+                FocusGuard.shared.recordDirectWindowClick(pid: clickedPID)
+            }
+            return false
+        }
+
+        guard let role = AXHelpers.stringAttribute(element, kAXRoleAttribute),
+              role == "AXDockItem",
+              let subrole = AXHelpers.stringAttribute(element, kAXSubroleAttribute),
+              subrole == "AXApplicationDockItem" else {
+            if let clickedPID = AXHelpers.topmostWindowOwnerPID(at: loc) {
+                FocusGuard.shared.recordDirectWindowClick(pid: clickedPID)
+            }
+            return false
+        }
+
+        if let elPID = AXHelpers.pid(of: element),
+           let owner = NSRunningApplication(processIdentifier: elPID),
+           owner.bundleIdentifier != "com.apple.dock" {
+            if let clickedPID = AXHelpers.topmostWindowOwnerPID(at: loc) {
+                FocusGuard.shared.recordDirectWindowClick(pid: clickedPID)
+            }
+            return false
+        }
+
+        let dockBundleID = resolveBundleID(fromDockItem: element)
+        let targetApp = resolveRunningApp(fromDockItem: element, bundleID: dockBundleID)
+
+        // Any click on a Dock app icon is an explicit intentional switch/launch
+        FocusGuard.shared.recordIntentionalLaunch(
+            bundleID: dockBundleID ?? targetApp?.bundleIdentifier,
+            pid: targetApp?.processIdentifier
+        )
+
+        guard Settings.shared.interceptDockClicks else { return false }
 
         let flags = event.flags
         if flags.contains(.maskCommand) ||
@@ -275,44 +377,20 @@ final class EventInterceptor {
             return false
         }
 
-        let loc = event.location
-        guard isNearPotentialDockEdge(loc) else {
-            return false
-        }
-
-        var elementRef: AXUIElement?
-        let err = AXUIElementCopyElementAtPosition(systemWideAX, Float(loc.x), Float(loc.y), &elementRef)
-        guard err == .success, let element = elementRef else {
-            return false
-        }
-
-        guard let role = AXHelpers.stringAttribute(element, kAXRoleAttribute),
-              role == "AXDockItem",
-              let subrole = AXHelpers.stringAttribute(element, kAXSubroleAttribute),
-              subrole == "AXApplicationDockItem" else {
-            return false
-        }
-
-        if let elPID = AXHelpers.pid(of: element),
-           let owner = NSRunningApplication(processIdentifier: elPID),
-           owner.bundleIdentifier != "com.apple.dock" {
-            return false
-        }
-
-        guard let targetApp = resolveRunningApp(fromDockItem: element) else {
+        guard let runningApp = targetApp else {
             return false
         }
 
         // Check real cached AX windows (avoids false positives like Finder's offscreen Quartz helper windows).
         // If the app has 0 open windows, let the Dock click pass through so macOS opens a new window normally.
-        if !WindowTracker.shared.hasCachedWindows(for: targetApp.processIdentifier) {
+        if !WindowTracker.shared.hasCachedWindows(for: runningApp.processIdentifier) {
             return false
         }
 
         swallowNextLeftMouseUp = true
         DispatchQueue.main.async {
             SingleWindowFocuser.focusLatestWindow(
-                of: targetApp,
+                of: runningApp,
                 activateIfNoWindows: false,
                 reopenIfNoWindows: true
             )
@@ -342,10 +420,17 @@ final class EventInterceptor {
         return false
     }
 
-    private func resolveRunningApp(fromDockItem element: AXUIElement) -> NSRunningApplication? {
+    private func resolveBundleID(fromDockItem element: AXUIElement) -> String? {
         if let url = AXHelpers.urlAttribute(element, kAXURLAttribute),
            let bundle = Bundle(url: url),
            let bundleID = bundle.bundleIdentifier {
+            return bundleID
+        }
+        return nil
+    }
+
+    private func resolveRunningApp(fromDockItem element: AXUIElement, bundleID: String?) -> NSRunningApplication? {
+        if let bundleID = bundleID {
             if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first(where: { !$0.isTerminated }) {
                 return running
             }

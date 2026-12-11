@@ -15,6 +15,8 @@ final class SettingsWindowController: NSWindowController {
     private let allWindowsCheckbox = NSButton(checkboxWithTitle: "Show All Windows in Cmd+Tab", target: nil, action: nil)
     private let layoutControl = NSSegmentedControl(labels: ["Horizontal", "Vertical"], trackingMode: .selectOne, target: nil, action: nil)
     private let dockCheckbox = NSButton(checkboxWithTitle: "Single-Window Dock Clicks", target: nil, action: nil)
+    private let focusGuardCheckbox = NSButton(checkboxWithTitle: "Prevent Focus Stealing (Launches & Startup)", target: nil, action: nil)
+    private let hideAutomatedCheckbox = NSButton(checkboxWithTitle: "Hide Automated Browsers on Focus Steal", target: nil, action: nil)
     private let menuBarCheckbox = NSButton(checkboxWithTitle: "Show Menu Bar Icon", target: nil, action: nil)
     private let loginCheckbox = NSButton(checkboxWithTitle: "Launch at Login", target: nil, action: nil)
 
@@ -69,6 +71,10 @@ final class SettingsWindowController: NSWindowController {
         layoutControl.selectedSegment = (Settings.shared.switcherLayout == .horizontal) ? 0 : 1
         layoutControl.isEnabled = cmdTabOn
         dockCheckbox.state = Settings.shared.interceptDockClicks ? .on : .off
+        let guardOn = Settings.shared.preventFocusStealing
+        focusGuardCheckbox.state = guardOn ? .on : .off
+        hideAutomatedCheckbox.state = Settings.shared.hideAutomatedBrowsers ? .on : .off
+        hideAutomatedCheckbox.isEnabled = guardOn
         menuBarCheckbox.state = Settings.shared.showMenuBarIcon ? .on : .off
 
         if #available(macOS 13.0, *) {
@@ -129,6 +135,16 @@ final class SettingsWindowController: NSWindowController {
         dockCheckbox.target = self
         dockCheckbox.action = #selector(toggleDockClicks)
 
+        focusGuardCheckbox.target = self
+        focusGuardCheckbox.action = #selector(togglePreventFocusStealing)
+
+        hideAutomatedCheckbox.target = self
+        hideAutomatedCheckbox.action = #selector(toggleHideAutomatedBrowsers)
+
+        let hideAutomatedRow = NSStackView(views: [hideAutomatedCheckbox])
+        hideAutomatedRow.orientation = .horizontal
+        hideAutomatedRow.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 0)
+
         let divider1 = NSBox()
         divider1.boxType = .separator
 
@@ -163,6 +179,8 @@ final class SettingsWindowController: NSWindowController {
             allWindowsRow,
             layoutRow,
             dockCheckbox,
+            focusGuardCheckbox,
+            hideAutomatedRow,
             divider1,
             menuBarCheckbox,
             loginCheckbox,
@@ -219,6 +237,18 @@ final class SettingsWindowController: NSWindowController {
 
     @objc private func toggleDockClicks() {
         Settings.shared.interceptDockClicks = (dockCheckbox.state == .on)
+        refresh()
+        onSettingsChanged?()
+    }
+
+    @objc private func togglePreventFocusStealing() {
+        Settings.shared.preventFocusStealing = (focusGuardCheckbox.state == .on)
+        refresh()
+        onSettingsChanged?()
+    }
+
+    @objc private func toggleHideAutomatedBrowsers() {
+        Settings.shared.hideAutomatedBrowsers = (hideAutomatedCheckbox.state == .on)
         refresh()
         onSettingsChanged?()
     }

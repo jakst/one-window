@@ -14,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var horizontalLayoutItem: NSMenuItem?
     private var verticalLayoutItem: NSMenuItem?
     private var dockMenuItem: NSMenuItem?
+    private var focusGuardMenuItem: NSMenuItem?
+    private var hideAutomatedMenuItem: NSMenuItem?
     private var loginItemMenuItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -131,6 +133,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(dock)
         dockMenuItem = dock
 
+        let focusGuard = NSMenuItem(title: "Prevent Focus Stealing", action: #selector(togglePreventFocusStealing), keyEquivalent: "")
+        focusGuard.target = self
+        menu.addItem(focusGuard)
+        focusGuardMenuItem = focusGuard
+
+        let hideAuto = NSMenuItem(title: "Hide Automated Browsers", action: #selector(toggleHideAutomatedBrowsers), keyEquivalent: "")
+        hideAuto.target = self
+        menu.addItem(hideAuto)
+        hideAutomatedMenuItem = hideAuto
+
         menu.addItem(.separator())
 
         let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
@@ -209,6 +221,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         horizontalLayoutItem?.state = (Settings.shared.switcherLayout == .horizontal) ? .on : .off
         verticalLayoutItem?.state = (Settings.shared.switcherLayout == .vertical) ? .on : .off
         dockMenuItem?.state = Settings.shared.interceptDockClicks ? .on : .off
+        focusGuardMenuItem?.state = Settings.shared.preventFocusStealing ? .on : .off
+        hideAutomatedMenuItem?.state = Settings.shared.hideAutomatedBrowsers ? .on : .off
+        hideAutomatedMenuItem?.isEnabled = Settings.shared.preventFocusStealing
 
         if #available(macOS 13.0, *) {
             loginItemMenuItem?.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
@@ -262,6 +277,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleDockClicks() {
         Settings.shared.interceptDockClicks.toggle()
+        updateMenuState()
+        SettingsWindowController.shared.refresh()
+    }
+
+    @objc private func togglePreventFocusStealing() {
+        Settings.shared.preventFocusStealing.toggle()
+        updateMenuState()
+        SettingsWindowController.shared.refresh()
+    }
+
+    @objc private func toggleHideAutomatedBrowsers() {
+        Settings.shared.hideAutomatedBrowsers.toggle()
         updateMenuState()
         SettingsWindowController.shared.refresh()
     }

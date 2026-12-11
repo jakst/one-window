@@ -73,6 +73,7 @@ final class SwitcherController {
         hidePanel()
 
         guard let item = target, !item.app.isTerminated else { return }
+        FocusGuard.shared.recordIntentionalSwitch(toPID: item.app.processIdentifier)
         if modeAllWindows {
             SingleWindowFocuser.focusWindow(item)
         } else {

@@ -14,6 +14,8 @@ final class Settings {
     private let showAllWindowsKey = "showAllWindowsInSwitcher"
     private let switcherLayoutKey = "switcherLayout"
     private let showMenuBarIconKey = "showMenuBarIcon"
+    private let preventFocusStealingKey = "preventFocusStealing"
+    private let hideAutomatedBrowsersKey = "hideAutomatedBrowsers"
 
     private init() {
         defaults.register(defaults: [
@@ -21,7 +23,9 @@ final class Settings {
             dockClicksKey: true,
             showAllWindowsKey: true,
             switcherLayoutKey: SwitcherLayout.horizontal.rawValue,
-            showMenuBarIconKey: false
+            showMenuBarIconKey: false,
+            preventFocusStealingKey: true,
+            hideAutomatedBrowsersKey: true
         ])
     }
 
@@ -56,5 +60,15 @@ final class Settings {
     var showMenuBarIcon: Bool {
         get { defaults.bool(forKey: showMenuBarIconKey) }
         set { defaults.set(newValue, forKey: showMenuBarIconKey) }
+    }
+
+    var preventFocusStealing: Bool {
+        get { defaults.bool(forKey: preventFocusStealingKey) }
+        set { defaults.set(newValue, forKey: preventFocusStealingKey) }
+    }
+
+    var hideAutomatedBrowsers: Bool {
+        get { defaults.bool(forKey: hideAutomatedBrowsersKey) }
+        set { defaults.set(newValue, forKey: hideAutomatedBrowsersKey) }
     }
 }

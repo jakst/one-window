@@ -181,6 +181,33 @@ enum AXHelpers {
         return result
     }
 
+    /// Fast (<0.3ms) in-process WindowServer hit-test returning the PID of the topmost normal-layer
+    /// window under `point` (in Quartz global coordinates), with zero cross-process AX IPC.
+    static func topmostWindowOwnerPID(at point: CGPoint) -> pid_t? {
+        guard let infoList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return nil
+        }
+
+        for info in infoList {
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+                  let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                  let boundsDict = info[kCGWindowBounds as String] as? NSDictionary else {
+                continue
+            }
+            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0.01 {
+                continue
+            }
+            var rect = CGRect.zero
+            if CGRectMakeWithDictionaryRepresentation(boundsDict, &rect), rect.contains(point) {
+                return pid
+            }
+        }
+        return nil
+    }
+
     /// Fast (<1ms) check via Quartz window list whether `pid` has any normal-layer window (on-screen or minimized).
     static func hasQuartzWindows(for pid: pid_t) -> Bool {
         guard let infoList = CGWindowListCopyWindowInfo(

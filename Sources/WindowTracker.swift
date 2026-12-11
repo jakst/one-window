@@ -6,6 +6,11 @@ struct WindowKey: Hashable {
     let wid: CGWindowID
 }
 
+struct TrustedWindowTarget {
+    let app: NSRunningApplication
+    let windowID: CGWindowID?
+}
+
 struct WindowItem {
     let app: NSRunningApplication
     let windowElement: AXUIElement?
@@ -245,6 +250,36 @@ final class WindowTracker {
         mruAppPIDs.insert(pid, at: 0)
     }
 
+    /// Returns the most recently trusted focused window (excluding `excludedPID`), used by FocusGuard
+    /// to bounce focus back to the exact single window the user was working in.
+    func lastTrustedWindow(excluding excludedPID: pid_t) -> TrustedWindowTarget? {
+        // 1. Prefer the most recent window in globalMRUWindows whose owning app is still running
+        for key in globalMRUWindows where key.pid != excludedPID && key.pid != myPID {
+            if let app = NSRunningApplication(processIdentifier: key.pid),
+               !app.isTerminated,
+               app.activationPolicy == .regular {
+                return TrustedWindowTarget(app: app, windowID: key.wid)
+            }
+        }
+
+        // 2. Fallback to the most recent app in mruAppPIDs
+        for pid in mruAppPIDs where pid != excludedPID && pid != myPID {
+            if let app = NSRunningApplication(processIdentifier: pid),
+               !app.isTerminated,
+               app.activationPolicy == .regular {
+                let wid = mruWindowIDsByPID[pid]?.first
+                return TrustedWindowTarget(app: app, windowID: wid)
+            }
+        }
+
+        return nil
+    }
+
+    /// Looks up a cached AXUIElement for `(pid, windowID)` without doing cross-process AX IPC.
+    func cachedWindowElement(pid: pid_t, windowID: CGWindowID) -> AXUIElement? {
+        cachedSnapshotsByPID[pid]?.first(where: { $0.windowID == windowID })?.element
+    }
+
     /// Thread-safe, zero-IPC check used by the Dock click tap to see if an app has any real open AX windows.
     func hasCachedWindows(for pid: pid_t) -> Bool {
         countLock.lock()
@@ -386,8 +421,14 @@ final class WindowTracker {
         ) { [weak self] note in
             guard let self = self,
                   let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  app.activationPolicy == .regular,
                   app.processIdentifier != self.myPID else { return }
+
+            // Check focus-steal guard BEFORE promoting this app in MRU order
+            if FocusGuard.shared.handleAppActivated(app) {
+                return
+            }
+
+            guard app.activationPolicy == .regular else { return }
             let pid = app.processIdentifier
             self.promoteApp(pid)
             self.attachObserver(for: pid)
@@ -401,8 +442,11 @@ final class WindowTracker {
         ) { [weak self] note in
             guard let self = self,
                   let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  app.activationPolicy == .regular,
                   app.processIdentifier != self.myPID else { return }
+
+            FocusGuard.shared.handleAppLaunched(app)
+
+            guard app.activationPolicy == .regular else { return }
             let pid = app.processIdentifier
             if !self.mruAppPIDs.contains(pid) {
                 self.mruAppPIDs.append(pid)
@@ -421,6 +465,7 @@ final class WindowTracker {
             guard let self = self,
                   let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             let pid = app.processIdentifier
+            FocusGuard.shared.handleAppTerminated(pid: pid)
             self.mruAppPIDs.removeAll { $0 == pid }
             self.mruWindowIDsByPID.removeValue(forKey: pid)
             self.globalMRUWindows.removeAll { $0.pid == pid }
@@ -431,7 +476,16 @@ final class WindowTracker {
             self.detachObserver(for: pid)
         }
 
-        workspaceObservers = [actObs, launchObs, termObs]
+        let hideObs = nc.addObserver(
+            forName: NSWorkspace.didHideApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            FocusGuard.shared.recordAppHiddenOrMinimized(pid: app.processIdentifier)
+        }
+
+        workspaceObservers = [actObs, launchObs, termObs, hideObs]
     }
 
     private func attachObserversToAllRegularApps() {
@@ -450,7 +504,12 @@ final class WindowTracker {
             let notifName = notification as String
             guard let elPID = AXHelpers.pid(of: element) else { return }
 
-            if notifName == kAXFocusedWindowChangedNotification || notifName == kAXMainWindowChangedNotification {
+            if notifName == kAXWindowMiniaturizedNotification {
+                DispatchQueue.main.async {
+                    FocusGuard.shared.recordAppHiddenOrMinimized(pid: elPID)
+                    tracker.refreshAppAsync(elPID)
+                }
+            } else if notifName == kAXFocusedWindowChangedNotification || notifName == kAXMainWindowChangedNotification {
                 let wid = PrivateAPIs.windowID(for: element)
                 DispatchQueue.main.async {
                     if let wid = wid {

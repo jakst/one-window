@@ -8,6 +8,7 @@ Lightweight native macOS background utility that ensures switching to an app via
   - Leaves your same-app window shortcut (e.g., `Cmd+\``) untouched.
 - **Single-Window Dock Clicks**: Intercepts plain left-clicks on running Dock app icons and raises *only* that app's most recently used window.
   - Launching closed apps, clicking apps with zero open windows (e.g. Finder opening a new window), right-clicking, modifier-clicking (`Cmd`/`Opt`/`Ctrl`/`Shift`), and drag-and-drop onto Dock icons all pass through natively.
+- **Focus-Steal Protection**: Prevents agent-spawned browsers (Playwright/Puppeteer/Chrome for Testing/`--enable-automation`/`--remote-debugging-port`/`--test-type`, inspected via `KERN_PROCARGS2`), unsolicited background launches, and macOS startup window restoration (first 60s) from stealing focus—bouncing focus back to your previously active *single window* (and optionally hiding automated browsers) without interfering with intentional switches (`Cmd+Tab`, Dock clicks, direct window clicks, Raycast/Spotlight, `§`, global hotkeys, or link clicks).
 - **Invisible Background Mode**: Runs with no Dock icon and no menu bar icon by default. Reopen `OneWindow` via Spotlight or `/Applications` anytime to open the Settings window (with an option to show the menu bar icon and toggle Launch at Login).
 
 ## Build & Install
