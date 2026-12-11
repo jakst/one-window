@@ -17,6 +17,11 @@ final class SwitcherController {
     private var panel: NSPanel?
     private var hudView: SwitcherHUDContent?
 
+    /// Prevents hover selection from firing under a stationary cursor when the HUD pops up or after keyboard stepping.
+    private var hoverAnchorLocation: NSPoint = .zero
+    private var hoverUnlocked: Bool = false
+    private let hoverActivationDistance: CGFloat = 4.0
+
     private init() {}
 
     func showOrStep(reverse: Bool) {
@@ -51,6 +56,7 @@ final class SwitcherController {
 
     func step(reverse: Bool) {
         guard isVisible, !items.isEmpty else { return }
+        resetHoverGate()
         if reverse {
             selectedIndex = (selectedIndex - 1 + items.count) % items.count
         } else {
@@ -63,6 +69,24 @@ final class SwitcherController {
         guard isVisible, index >= 0, index < items.count else { return }
         selectedIndex = index
         hudView?.updateSelection(index: selectedIndex)
+    }
+
+    private func resetHoverGate() {
+        hoverAnchorLocation = NSEvent.mouseLocation
+        hoverUnlocked = false
+    }
+
+    private func handleHover(index: Int) {
+        guard isVisible else { return }
+        if !hoverUnlocked {
+            let cur = NSEvent.mouseLocation
+            let dist = hypot(cur.x - hoverAnchorLocation.x, cur.y - hoverAnchorLocation.y)
+            guard dist >= hoverActivationDistance else { return }
+            hoverUnlocked = true
+        }
+        if selectedIndex != index {
+            select(index: index)
+        }
     }
 
     func commit() {
@@ -177,6 +201,7 @@ final class SwitcherController {
     // MARK: - Panel UI
 
     private func presentPanel() {
+        resetHoverGate()
         let p = ensurePanel()
         rebuildPanelContent()
         p.orderFrontRegardless()
@@ -184,6 +209,7 @@ final class SwitcherController {
 
     private func hidePanel() {
         isVisible = false
+        hoverUnlocked = false
         items = []
         selectedIndex = 0
         EventInterceptor.shared.clearSwitcherSession()
@@ -207,6 +233,7 @@ final class SwitcherController {
         p.hasShadow = true
         p.hidesOnDeactivate = false
         p.ignoresMouseEvents = false
+        p.acceptsMouseMovedEvents = true
         p.collectionBehavior = [
             .canJoinAllSpaces,
             .fullScreenAuxiliary,
@@ -238,7 +265,7 @@ final class SwitcherController {
                 selectedIndex: selectedIndex,
                 showWindowSubtitles: showAllWindows,
                 maxWidth: maxWidth,
-                onHover: { [weak self] idx in self?.select(index: idx) },
+                onHover: { [weak self] idx in self?.handleHover(index: idx) },
                 onClick: { [weak self] idx in
                     self?.select(index: idx)
                     self?.commit()
@@ -253,7 +280,7 @@ final class SwitcherController {
                 showWindowDetails: showAllWindows,
                 width: maxWidth,
                 maxHeight: maxHeight,
-                onHover: { [weak self] idx in self?.select(index: idx) },
+                onHover: { [weak self] idx in self?.handleHover(index: idx) },
                 onClick: { [weak self] idx in
                     self?.select(index: idx)
                     self?.commit()
@@ -548,7 +575,7 @@ private final class HorizontalTileView: NSView {
         }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways],
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways],
             owner: self,
             userInfo: nil
         )
@@ -557,6 +584,10 @@ private final class HorizontalTileView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        onHover()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
         onHover()
     }
 
@@ -817,7 +848,7 @@ private final class WindowRowView: NSView {
         }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways],
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways],
             owner: self,
             userInfo: nil
         )
@@ -826,6 +857,10 @@ private final class WindowRowView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        onHover()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
         onHover()
     }
 
